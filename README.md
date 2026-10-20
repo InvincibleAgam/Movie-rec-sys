@@ -17,6 +17,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system design, including req
 
 - **Two-stage recommendation engine**: Stage 1 (retrieval) uses content similarity, collaborative filtering, and genre-level popularity. Stage 2 (ranking) scores candidates using 10 features including genre overlap, collaborative signal, recency, and exploration factor.
 - **Item-item collaborative filtering** using inverse-user-frequency weighted co-occurrence matrix
+- **Two-tower retrieval model** (PyTorch) trained with in-batch negatives on MovieLens 1M, serving top-k results from a FAISS index behind a FastAPI service, and plugged into the retrieval stage as an opt-in candidate generator ([`ml/`](ml/))
+- **Offline model comparison** of popularity, item-item CF, BPR matrix factorization and the two-tower model on a time-based split with Recall@10 and NDCG@10, reported separately for users with few ratings ([results](ml/results/offline_eval.md))
 - **Offline evaluation pipeline** measuring NDCG@K, Precision@K, Recall@K, and MAP across multiple ranking strategies
 - **Event-driven architecture** via RabbitMQ with dead-letter queue, idempotent consumers, and event replay support
 - **Circuit breaker resilience** (Resilience4j) around Redis with automatic fallback to database
@@ -49,6 +51,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system design, including req
 - JJWT (JWT authentication)
 - Bucket4j (rate limiting)
 - k6 (load testing)
+- Python 3.12, PyTorch, FAISS, FastAPI (ML models and retrieval service in `ml/`)
 - Vanilla JavaScript, HTML, CSS (frontend)
 - Maven / Docker / Docker Compose
 
@@ -58,6 +61,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system design, including req
 - Static frontend assets: [`src/main/resources/static`](src/main/resources/static)
 - Seed catalog: [`src/main/resources/data/movie_catalog.csv`](src/main/resources/data/movie_catalog.csv)
 - Architecture document: [`ARCHITECTURE.md`](ARCHITECTURE.md)
+- ML models, offline evaluation and the two-tower retrieval service: [`ml/`](ml/)
 - Monitoring config: [`monitoring/`](monitoring/)
 - Load testing: [`load-test.js`](load-test.js)
 - Docker Compose: [`docker-compose.yml`](docker-compose.yml)
@@ -105,6 +109,7 @@ Notes:
 
 - `APP_MESSAGING_RABBITMQ_ENABLED=false` disables RabbitMQ and uses scheduled polling (backward-compatible).
 - `APP_CACHE_REDIS_ENABLED=false` disables Redis caching; the app serves directly from MongoDB.
+- `APP_TWO_TOWER_ENABLED=true` adds the two-tower model as a retrieval source. It calls the service in [`ml/`](ml/README.md#serving) at `APP_TWO_TOWER_BASE_URL` (default `http://localhost:8000`) with a `APP_TWO_TOWER_TIMEOUT_MS` timeout (default 300); if the service is down, the other generators keep serving.
 - The bundled movie catalog seeds on startup when the target database is empty.
 
 ## API Surface
@@ -163,6 +168,9 @@ k6 run load-test.js
 
 ```bash
 ./mvnw test
+
+# ML module (synthetic data, no download needed)
+cd ml && python -m pytest
 ```
 
 ## Monitoring
