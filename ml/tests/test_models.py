@@ -1,0 +1,57 @@
+import numpy as np
+import pytest
+
+from movierec.baselines import BPR, ItemKNN, Popularity
+from movierec.data import user_histories
+from movierec.two_tower import TwoTower, encode_histories, load_net
+
+K = 5
+
+
+def _check_recommendations(ranked, histories, allowed):
+    assert ranked.shape == (len(histories), K)
+    for row, seen in zip(ranked, histories):
+        assert len(set(row.tolist())) == K
+        assert not np.isin(row, seen).any()
+        assert allowed[row].all()
+
+
+@pytest.mark.parametrize("make", [
+    Popularity,
+    lambda: ItemKNN(neighbors=10),
+])
+def test_baselines_rank_unseen_known_items(tiny_movielens, make):
+    model = make()
+    model.fit(tiny_movielens, tiny_movielens.ratings)
+    users = np.arange(tiny_movielens.num_users)
+    histories = user_histories(tiny_movielens.ratings, users)
+    _check_recommendations(model.recommend(users, histories, K), histories, model.allowed)
+
+
+@pytest.mark.parametrize("make", [
+    lambda: BPR(dim=8, batch_size=64),
+    lambda: TwoTower(dim=8, history_len=4, batch_size=64),
+])
+def test_trained_models_rank_unseen_known_items_and_report_each_epoch(tiny_movielens, make):
+    model = make()
+    finished = []
+    model.fit(tiny_movielens, tiny_movielens.ratings, epochs=3, on_epoch=lambda e: finished.append(e) or e < 2)
+    assert finished == [1, 2]
+    users = np.arange(tiny_movielens.num_users)
+    histories = user_histories(tiny_movielens.ratings, users)
+    # An empty history must still get recommendations (popularity or demographics).
+    histories[0] = np.empty(0, dtype=np.int64)
+    _check_recommendations(model.recommend(users, histories, K), histories, model.allowed)
+
+
+def test_two_tower_round_trips_through_save_and_load(tiny_movielens, tmp_path):
+    model = TwoTower(dim=8, history_len=4, inference_history_len=6, batch_size=64)
+    model.fit(tiny_movielens, tiny_movielens.ratings, epochs=1)
+    model.save(tmp_path / "two_tower.pt")
+    net, history_len = load_net(tmp_path / "two_tower.pt")
+    histories = [np.array([1, 2, 3]), np.empty(0, dtype=np.int64)]
+    before = encode_histories(model.net, histories, model.inference_history_len)
+    after = encode_histories(net, histories, history_len)
+    assert history_len == 6
+    assert np.allclose(before, after)
+    assert np.allclose(np.linalg.norm(after, axis=1), 1.0, atol=1e-5)
