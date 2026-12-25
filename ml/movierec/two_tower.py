@@ -117,6 +117,20 @@ def sample_histories(items: torch.Tensor, first: torch.Tensor, count: torch.Tens
     return history.masked_fill(torch.arange(history_len, device=items.device).unsqueeze(0) >= size, 0)
 
 
+def in_batch_mask(positives: torch.Tensor, users: torch.Tensor, known: torch.Tensor | None) -> torch.Tensor:
+    """Cells of the in-batch score matrix to leave out of the softmax (True = masked).
+
+    Row i's own positive sits on the diagonal and is never masked. Off the diagonal, a column is
+    masked if it holds the same movie as row i's positive (a duplicate) or, when `known` is given,
+    any movie that row i's user rated in the training data (a false negative).
+    """
+    masked = positives.unsqueeze(1) == positives.unsqueeze(0)
+    if known is not None:
+        masked |= known[users][:, positives]
+    masked.fill_diagonal_(False)
+    return masked
+
+
 def pad_recent(histories: list[np.ndarray], history_len: int) -> np.ndarray:
     padded = np.zeros((len(histories), history_len), dtype=np.int64)
     for row, items in enumerate(histories):
@@ -152,12 +166,15 @@ class TwoTower:
     def __init__(self, dim: int = 64, history_len: int = 50, inference_history_len: int = 200,
                  empty_history_rate: float = 0.1, temperature: float = 0.05, lr: float = 1e-3,
                  batch_size: int = 1024, demographic_dropout: float = 0.25, logq_correction: bool = True,
-                 seed: int = 0, device: str = "cpu"):
+                 mask_known_positives: bool = False, seed: int = 0, device: str = "cpu"):
         self.dim, self.temperature, self.lr = dim, temperature, lr
         self.history_len, self.inference_history_len = history_len, inference_history_len
         self.empty_history_rate = empty_history_rate
         self.batch_size, self.demographic_dropout = batch_size, demographic_dropout
         self.logq_correction, self.seed, self.device = logq_correction, seed, device
+        # Also mask in-batch negatives that the row's user rated in the training data, not only
+        # copies of the row's own positive. Off by default so the committed results reproduce.
+        self.mask_known_positives = mask_known_positives
 
     def fit(self, data: MovieLens, fit: pd.DataFrame, epochs: int, on_epoch: EpochCallback | None = None) -> None:
         torch.manual_seed(self.seed)
@@ -177,6 +194,12 @@ class TwoTower:
         # over-penalises popular items. Subtracting log(sampling probability) removes that bias.
         log_q = torch.as_tensor(np.log(np.maximum(frequency, 1) / frequency.sum()), dtype=torch.float32,
                                 device=device)
+        # Who rated what in the training data, as a dense user x movie lookup: 6,040 x 3,884
+        # booleans (~23 MB) for MovieLens 1M. A catalogue in the millions would need a sparse one.
+        known = None
+        if self.mask_known_positives:
+            known = torch.zeros(data.num_users, data.num_items + 1, dtype=torch.bool, device=device)
+            known[user, target] = True
         optimizer = torch.optim.Adam(self.net.parameters(), lr=self.lr)
 
         for epoch in range(1, epochs + 1):
@@ -197,10 +220,9 @@ class TwoTower:
                 logits = user_vecs @ item_vecs.T / self.temperature
                 if self.logq_correction:
                     logits = logits - log_q[positives].unsqueeze(0)
-                # The same movie can be the positive for several rows; don't treat it as a negative.
-                duplicate = positives.unsqueeze(1) == positives.unsqueeze(0)
-                duplicate.fill_diagonal_(False)
-                logits = logits.masked_fill(duplicate, float("-inf"))
+                # The same movie can be the positive for several rows; don't treat it as a negative
+                # (and, with mask_known_positives, nor any other movie the row's user rated).
+                logits = logits.masked_fill(in_batch_mask(positives, user[batch], known), float("-inf"))
                 loss = F.cross_entropy(logits, torch.arange(len(batch), device=device))
 
                 optimizer.zero_grad()

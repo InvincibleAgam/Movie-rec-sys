@@ -132,6 +132,13 @@ once for the first version, and once for the adopted design reported above.
   correction, which subtracts each movie's log sampling frequency from its logit. Without it, popular
   movies are over-penalised as negatives and validation Recall@10 drops by more than half. The same
   movie appearing twice in a batch is masked rather than treated as a negative.
+- **Optional false-negative masking** (`TwoTower(mask_known_positives=True)`, off by default): on the
+  test fit, 25.5% of in-batch negatives are movies that row's user rated in the training window. This
+  option masks those too. Run through the same select / retrain / report protocol (3 seeds), it left
+  test Recall@10 unchanged (0.0585 ± 0.0020 vs 0.0583 ± 0.0006) and raised NDCG@10 from 0.1845 to
+  0.2114, but validation recall peaked after one epoch below the unmasked model's (0.0628 vs 0.0639)
+  and sparse users dropped (0.0661 vs 0.0696). Selection is on validation, so it stays off. These runs
+  are not part of `results/`.
 - **Serving**: item vectors go into a FAISS inner-product index; a user vector queries it, and movies the
   user has already rated are filtered out.
 
