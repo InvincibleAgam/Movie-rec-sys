@@ -41,6 +41,7 @@ class TwoTowerCandidateGeneratorTests {
         List<String> candidates = generator.generateForUser(profile, 5);
 
         assertEquals(List.of("tt0110912", "tt0137523"), candidates);
+        assertTrue(generator.providesModelRanking(), "its order should reach the ranker as a feature");
         assertTrue(lastRequestBody.contains("\"imdbIds\":[\"tt0133093\",\"tt0109830\"]"), lastRequestBody);
         assertTrue(lastRequestBody.contains("\"k\":5"), lastRequestBody);
     }

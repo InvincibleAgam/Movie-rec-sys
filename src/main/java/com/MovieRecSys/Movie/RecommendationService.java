@@ -2,6 +2,7 @@ package com.MovieRecSys.Movie;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -18,7 +19,8 @@ import org.springframework.web.server.ResponseStatusException;
 /**
  * Two-stage recommendation service:
  *   Stage 1 (Retrieval): Multiple CandidateGenerators produce a broad pool of candidates.
- *   Stage 2 (Ranking):   RankingScorer scores each candidate using 10 features.
+ *   Stage 2 (Ranking):   RankingScorer scores each candidate using 11 features, one of which is
+ *                        the candidate's position in a learned generator's list (the two-tower).
  *
  * Caching is applied at the final output level.
  */
@@ -66,9 +68,14 @@ public class RecommendationService {
 
         // Stage 1: Retrieval — gather candidates from all generators
         Set<String> candidateIds = new LinkedHashSet<>();
+        Map<String, Double> modelRanks = new HashMap<>();
         int candidatePoolSize = Math.max(limit * 4, 24);
         for (CandidateGenerator generator : candidateGenerators) {
-            candidateIds.addAll(generator.generateForMovie(imdbId, candidatePoolSize));
+            List<String> generated = generator.generateForMovie(imdbId, candidatePoolSize);
+            candidateIds.addAll(generated);
+            if (generator.providesModelRanking()) {
+                addModelRanks(modelRanks, generated, candidatePoolSize);
+            }
         }
         candidateIds.remove(imdbId);
 
@@ -85,7 +92,7 @@ public class RecommendationService {
         }
 
         // Stage 2: Ranking — score each candidate with full feature vector
-        List<Movie> ranked = rankAndSelect(targetMovie, candidates, limit);
+        List<Movie> ranked = rankAndSelect(targetMovie, candidates, modelRanks, limit);
         recommendationCacheService.cacheRecommendationIds(cacheKey, imdbIds(ranked), false);
         return ranked;
     }
@@ -114,9 +121,14 @@ public class RecommendationService {
 
         // Stage 1: Retrieval — gather candidates from all generators
         Set<String> candidateIds = new LinkedHashSet<>();
+        Map<String, Double> modelRanks = new HashMap<>();
         int candidatePoolSize = Math.max(limit * 4, 24);
         for (CandidateGenerator generator : candidateGenerators) {
-            candidateIds.addAll(generator.generateForUser(profile, candidatePoolSize));
+            List<String> generated = generator.generateForUser(profile, candidatePoolSize);
+            candidateIds.addAll(generated);
+            if (generator.providesModelRanking()) {
+                addModelRanks(modelRanks, generated, candidatePoolSize);
+            }
         }
         candidateIds.removeAll(anchorImdbIds);
 
@@ -132,7 +144,8 @@ public class RecommendationService {
         // Stage 2: Ranking — score with user preference context
         List<Movie> ranked = candidates.stream()
                 .filter(m -> !anchorImdbIds.contains(m.getImdbId()))
-                .map(m -> rankingScorer.scoreForUser(profile, anchors, m))
+                .map(m -> rankingScorer.scoreForUser(profile, anchors, m,
+                        modelRanks.getOrDefault(m.getImdbId(), 0.0)))
                 .sorted(Comparator.comparingDouble(RankingFeatures::totalScore).reversed())
                 .limit(limit)
                 .map(features -> candidates.stream()
@@ -164,12 +177,28 @@ public class RecommendationService {
         return recommendationCacheService.statsView();
     }
 
-    private List<Movie> rankAndSelect(Movie source, List<Movie> candidates, int limit) {
+    /**
+     * Records each movie's position in a learned generator's ordered list as a value in [0, 1]:
+     * 1.0 for its first pick, then 1/poolSize lower per place. Movies it did not return get no entry
+     * (rank 0 in the ranker). Position is used rather than the model's raw cosine score because the
+     * offline Recall@10 / NDCG@10 evaluation validated the model's ordering, and its raw scores for
+     * the top picks differ by only a few hundredths.
+     */
+    static void addModelRanks(Map<String, Double> modelRanks, List<String> orderedIds, int poolSize) {
+        for (int position = 0; position < orderedIds.size(); position++) {
+            double rank = Math.max(0.0, 1.0 - (double) position / poolSize);
+            modelRanks.merge(orderedIds.get(position), rank, Math::max);
+        }
+    }
+
+    private List<Movie> rankAndSelect(Movie source, List<Movie> candidates,
+                                      Map<String, Double> modelRanks, int limit) {
         Map<String, Movie> moviesByImdbId = candidates.stream()
                 .collect(Collectors.toMap(Movie::getImdbId, Function.identity(), (a, b) -> a));
 
         return candidates.stream()
-                .map(candidate -> rankingScorer.scoreForMovie(source, candidate))
+                .map(candidate -> rankingScorer.scoreForMovie(source, candidate,
+                        modelRanks.getOrDefault(candidate.getImdbId(), 0.0)))
                 .sorted(Comparator.comparingDouble(RankingFeatures::totalScore).reversed())
                 .limit(limit)
                 .map(features -> moviesByImdbId.get(features.imdbId()))

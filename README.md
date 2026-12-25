@@ -15,7 +15,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system design, including req
 
 ## Highlights
 
-- **Two-stage recommendation engine**: Stage 1 (retrieval) uses content similarity, collaborative filtering, and genre-level popularity. Stage 2 (ranking) scores candidates using 10 features including genre overlap, collaborative signal, recency, and exploration factor.
+- **Two-stage recommendation engine**: Stage 1 (retrieval) uses content similarity, collaborative filtering, and genre-level popularity. Stage 2 (ranking) scores candidates using 11 features including genre overlap, collaborative signal, recency, exploration factor and, when the two-tower model is enabled, the candidate's position in its list.
 - **Item-item collaborative filtering** using inverse-user-frequency weighted co-occurrence matrix
 - **Two-tower retrieval model** (PyTorch) trained with in-batch negatives on MovieLens 1M, serving top-k results from a FAISS index behind a FastAPI service, and plugged into the retrieval stage as an opt-in candidate generator ([`ml/`](ml/))
 - **Offline model comparison** of popularity, item-item CF, BPR matrix factorization and the two-tower model on a time-based split with Recall@10 and NDCG@10, reported separately for users with few ratings ([results](ml/results/offline_eval.md))

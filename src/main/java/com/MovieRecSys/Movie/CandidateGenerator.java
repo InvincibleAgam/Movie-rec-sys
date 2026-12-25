@@ -30,4 +30,13 @@ public interface CandidateGenerator {
      * @return list of candidate IMDb IDs, ordered by generator-specific relevance
      */
     List<String> generateForUser(UserPreferenceProfile profile, int limit);
+
+    /**
+     * Whether this generator's result order comes from a learned model. If so, the service passes
+     * each candidate's position in that order to the ranker as a feature (see RankingScorer).
+     * Heuristic generators keep the default, and their order only decides which movies are retrieved.
+     */
+    default boolean providesModelRanking() {
+        return false;
+    }
 }

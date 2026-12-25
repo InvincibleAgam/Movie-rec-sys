@@ -23,6 +23,10 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
  * so only catalog movies that exist there can act as anchors or come back as candidates.
  * Any failure (service down, timeout, bad response) yields no candidates, so the other
  * generators keep serving.
+ *
+ * Its result order is the model's ranking, which the ranker uses as a feature
+ * (providesModelRanking). The service's raw cosine scores are not passed on: for a user's
+ * top picks they sit within a few hundredths of each other, so they carry little ordering signal.
  */
 @Component
 @ConditionalOnProperty(name = "app.recommendations.two-tower.enabled", havingValue = "true", matchIfMissing = false)
@@ -47,6 +51,11 @@ public class TwoTowerCandidateGenerator implements CandidateGenerator {
     @Override
     public String name() {
         return "two-tower";
+    }
+
+    @Override
+    public boolean providesModelRanking() {
+        return true;
     }
 
     @Override

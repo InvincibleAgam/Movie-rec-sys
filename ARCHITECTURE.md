@@ -55,12 +55,16 @@ This document describes the internal architecture of Movie Atlas, including the 
        Python retrieval service in `ml/`, where the two-tower user tower embeds the anchors and a FAISS
        index returns the nearest item embeddings (see [Two-Tower Retrieval](#two-tower-retrieval))
    - Results are unioned and deduplicated (~100 candidates)
-   - **Stage 2 (Ranking)**: `RankingScorer` computes a 10-dimensional feature vector per candidate:
+   - **Stage 2 (Ranking)**: `RankingScorer` computes an 11-dimensional feature vector per candidate:
      - Genre overlap, keyword overlap, cast overlap, director match
      - Collaborative signal strength
      - Rating affinity, popularity bias, recency boost
      - Exploration factor (stochastic diversity)
      - Preference alignment (user context)
+     - Model rank (× 3.0): the candidate's position in the two-tower's list, 1.0 for its top pick and
+       falling by 1/pool size per place; 0 if the model did not return it or is disabled. Position is
+       used instead of the raw cosine score because the model's scores for its top picks sit within a
+       few hundredths of each other.
    - Top K candidates by total score are returned
 4. Results cached in Redis with TTL
 
