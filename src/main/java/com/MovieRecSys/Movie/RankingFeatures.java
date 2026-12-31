@@ -16,6 +16,7 @@ public record RankingFeatures(
         double recencyBoost,
         double explorationFactor,
         double preferenceAlignment,
+        double modelRank,
         double totalScore
 ) {
     public static Builder builder(String imdbId) {
@@ -34,6 +35,7 @@ public record RankingFeatures(
         private double recencyBoost;
         private double explorationFactor;
         private double preferenceAlignment;
+        private double modelRank;
 
         Builder(String imdbId) {
             this.imdbId = imdbId;
@@ -49,14 +51,15 @@ public record RankingFeatures(
         public Builder recencyBoost(double v) { this.recencyBoost = v; return this; }
         public Builder explorationFactor(double v) { this.explorationFactor = v; return this; }
         public Builder preferenceAlignment(double v) { this.preferenceAlignment = v; return this; }
+        public Builder modelRank(double v) { this.modelRank = v; return this; }
 
         public RankingFeatures build() {
             double total = genreOverlap + keywordOverlap + castOverlap + directorMatch
                     + collaborativeSignal + ratingAffinity + popularityBias
-                    + recencyBoost + explorationFactor + preferenceAlignment;
+                    + recencyBoost + explorationFactor + preferenceAlignment + modelRank;
             return new RankingFeatures(imdbId, genreOverlap, keywordOverlap, castOverlap,
                     directorMatch, collaborativeSignal, ratingAffinity, popularityBias,
-                    recencyBoost, explorationFactor, preferenceAlignment, total);
+                    recencyBoost, explorationFactor, preferenceAlignment, modelRank, total);
         }
     }
 }

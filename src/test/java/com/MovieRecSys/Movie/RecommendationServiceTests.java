@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 import java.util.List;
 import java.util.Optional;
 
+import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Test;
 
 class RecommendationServiceTests {
@@ -73,6 +74,89 @@ class RecommendationServiceTests {
         recommendations.forEach(movie ->
                 org.junit.jupiter.api.Assertions.assertNotEquals("tt1", movie.getImdbId(),
                         "Source movie should not appear in recommendations"));
+    }
+
+    @Test
+    void theModelsPickOutranksAnIdenticalMovieOnTheMoviePage() {
+        Movie source = movie("tt1", "Interstellar", "Christopher Nolan",
+                List.of("Sci-Fi", "Drama"), List.of("space"), 4.8, 100);
+        Movie twinA = movie("tt2", "Twin A", "Someone", List.of("Sci-Fi"), List.of("space"), 4.0, 40);
+        Movie twinB = movie("tt3", "Twin B", "Someone", List.of("Sci-Fi"), List.of("space"), 4.0, 40);
+
+        when(recommendationCacheService.movieRecommendationKey("tt1", 1)).thenReturn("movie:tt1:1");
+        when(recommendationCacheService.getRecommendationIds("movie:tt1:1")).thenReturn(Optional.empty());
+        when(movieRepository.findMovieByImdbId("tt1")).thenReturn(Optional.of(source));
+        when(movieRepository.findByImdbIdIn(List.of("tt2", "tt3"))).thenReturn(List.of(twinA, twinB));
+
+        RecommendationService service = serviceWith(
+                fixedGenerator(List.of("tt2"), false), fixedGenerator(List.of("tt3"), true));
+
+        // Only the model rank separates the twins; it is worth 3.0, more than the 0.8 exploration noise.
+        assertEquals(List.of("tt3"), imdbIds(service.recommendationsForMovie("tt1", 1)));
+    }
+
+    @Test
+    void theModelsPickOutranksAnIdenticalMovieForAUser() {
+        Movie anchor = movie("tt1", "Interstellar", "Christopher Nolan",
+                List.of("Sci-Fi", "Drama"), List.of("space"), 4.8, 100);
+        Movie twinA = movie("tt2", "Twin A", "Someone", List.of("Sci-Fi"), List.of("space"), 4.0, 40);
+        Movie twinB = movie("tt3", "Twin B", "Someone", List.of("Sci-Fi"), List.of("space"), 4.0, 40);
+        AppUser user = new AppUser();
+        user.setId(new ObjectId());
+        UserPreferenceProfile profile = new UserPreferenceProfile();
+        profile.setAnchorImdbIds(List.of("tt1"));
+
+        when(authService.requireUser("Bearer token")).thenReturn(user);
+        when(recommendationCacheService.personalizedRecommendationKey(user.getId(), 1)).thenReturn("user:1");
+        when(recommendationCacheService.getRecommendationIds("user:1")).thenReturn(Optional.empty());
+        when(userPreferenceProfileRepository.findByUserId(user.getId())).thenReturn(Optional.of(profile));
+        when(movieRepository.findByImdbIdIn(List.of("tt2", "tt3"))).thenReturn(List.of(twinA, twinB));
+        when(movieRepository.findByImdbIdIn(List.of("tt1"))).thenReturn(List.of(anchor));
+
+        RecommendationService service = serviceWith(
+                fixedGenerator(List.of("tt2"), false), fixedGenerator(List.of("tt3"), true));
+
+        assertEquals(List.of("tt3"), imdbIds(service.personalizedRecommendations("Bearer token", 1)));
+    }
+
+    private RecommendationService serviceWith(CandidateGenerator... generators) {
+        return new RecommendationService(
+                movieRepository,
+                authService,
+                rankingScorer,
+                List.of(generators),
+                userPreferenceProfileRepository,
+                recommendationProfileProjector,
+                recommendationCacheService
+        );
+    }
+
+    private static CandidateGenerator fixedGenerator(List<String> imdbIds, boolean modelRanked) {
+        return new CandidateGenerator() {
+            @Override
+            public String name() {
+                return modelRanked ? "fixed-model" : "fixed";
+            }
+
+            @Override
+            public List<String> generateForMovie(String sourceImdbId, int limit) {
+                return imdbIds;
+            }
+
+            @Override
+            public List<String> generateForUser(UserPreferenceProfile profile, int limit) {
+                return imdbIds;
+            }
+
+            @Override
+            public boolean providesModelRanking() {
+                return modelRanked;
+            }
+        };
+    }
+
+    private static List<String> imdbIds(List<Movie> movies) {
+        return movies.stream().map(Movie::getImdbId).toList();
     }
 
     private Movie movie(

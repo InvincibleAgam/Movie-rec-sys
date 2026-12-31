@@ -25,10 +25,13 @@ import org.springframework.stereotype.Component;
  *   recency boost    × 1.2
  *   exploration      × 0.8  (stochastic diversity injection)
  *   preference align × 1.0
+ *   model rank       × 3.0  (position in the two-tower model's list: 1.0 for its top pick,
+ *                            0 if it did not retrieve the movie or is switched off)
  */
 @Component
 public class RankingScorer {
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ISO_LOCAL_DATE;
+    static final double MODEL_RANK_WEIGHT = 3.0;
 
     private final CollaborativeFilteringService collaborativeFilteringService;
     private final MovieSimilarityScorer contentScorer;
@@ -42,9 +45,18 @@ public class RankingScorer {
     }
 
     /**
-     * Score a candidate movie against a source movie (item-to-item).
+     * Score a candidate movie against a source movie (item-to-item), with no model rank.
      */
     public RankingFeatures scoreForMovie(Movie source, Movie candidate) {
+        return scoreForMovie(source, candidate, 0.0);
+    }
+
+    /**
+     * Score a candidate movie against a source movie (item-to-item).
+     *
+     * @param modelRank the candidate's position in a learned generator's list, in [0, 1]
+     */
+    public RankingFeatures scoreForMovie(Movie source, Movie candidate, double modelRank) {
         return RankingFeatures.builder(candidate.getImdbId())
                 .genreOverlap(overlap(source.getGenres(), candidate.getGenres()) * 4.5)
                 .keywordOverlap(overlap(source.getKeywords(), candidate.getKeywords()) * 3.5)
@@ -57,26 +69,42 @@ public class RankingScorer {
                 .recencyBoost(recencyBoost(candidate) * 1.2)
                 .explorationFactor(ThreadLocalRandom.current().nextDouble(0.0, 0.8))
                 .preferenceAlignment(0.0) // no user context for item-to-item
+                .modelRank(modelRank * MODEL_RANK_WEIGHT)
                 .build();
     }
 
     /**
-     * Score a candidate movie in a personalized context.
+     * Score a candidate movie in a personalized context, with no model rank.
      */
     public RankingFeatures scoreForUser(
             UserPreferenceProfile profile,
             List<Movie> anchors,
             Movie candidate
     ) {
-        // Production path: global collaborative signal + stochastic exploration.
+        return scoreForUser(profile, anchors, candidate, 0.0);
+    }
+
+    /**
+     * Score a candidate movie in a personalized context: the production path, with the
+     * global collaborative signal and stochastic exploration.
+     *
+     * @param modelRank the candidate's position in a learned generator's list, in [0, 1]
+     */
+    public RankingFeatures scoreForUser(
+            UserPreferenceProfile profile,
+            List<Movie> anchors,
+            Movie candidate,
+            double modelRank
+    ) {
         return scoreForUser(profile, anchors, candidate,
-                (source, cand) -> collaborativeFilteringService.signalStrength(source, cand), true);
+                (source, cand) -> collaborativeFilteringService.signalStrength(source, cand), true, modelRank);
     }
 
     /**
      * Score a candidate with an injectable collaborative-signal source and optional
-     * exploration. The offline evaluation calls this with a train-only co-occurrence
-     * lookup and exploration disabled, so scoring is both leakage-free and deterministic.
+     * exploration, and no model rank. The offline evaluation calls this with a train-only
+     * co-occurrence lookup and exploration disabled, so scoring is both leakage-free and
+     * deterministic.
      */
     public RankingFeatures scoreForUser(
             UserPreferenceProfile profile,
@@ -84,6 +112,22 @@ public class RankingScorer {
             Movie candidate,
             java.util.function.ToDoubleBiFunction<String, String> collaborativeSignal,
             boolean explore
+    ) {
+        return scoreForUser(profile, anchors, candidate, collaborativeSignal, explore, 0.0);
+    }
+
+    /**
+     * Score a candidate in a personalized context with every input explicit.
+     *
+     * @param modelRank the candidate's position in a learned generator's list, in [0, 1]
+     */
+    public RankingFeatures scoreForUser(
+            UserPreferenceProfile profile,
+            List<Movie> anchors,
+            Movie candidate,
+            java.util.function.ToDoubleBiFunction<String, String> collaborativeSignal,
+            boolean explore,
+            double modelRank
     ) {
         // Average content similarity across all anchor movies
         double avgGenre = anchors.stream()
@@ -117,6 +161,7 @@ public class RankingScorer {
                 .recencyBoost(recencyBoost(candidate) * 1.2)
                 .explorationFactor(explore ? ThreadLocalRandom.current().nextDouble(0.0, 0.8) : 0.0)
                 .preferenceAlignment(preferenceScore * 1.0)
+                .modelRank(modelRank * MODEL_RANK_WEIGHT)
                 .build();
     }
 

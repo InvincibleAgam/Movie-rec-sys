@@ -8,10 +8,12 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system design, including req
 
 ## Highlights
 
-- **Two-stage recommendation engine**: Stage 1 (retrieval) gathers candidates from content similarity, collaborative filtering, and genre-level popularity. Stage 2 (ranking) scores those candidates using features such as genre overlap, collaborative signal, and recency.
+- **Two-stage recommendation engine**: Stage 1 (retrieval) gathers candidates from content similarity, collaborative filtering, and genre-level popularity. Stage 2 (ranking) scores those candidates using 11 features including genre overlap, collaborative signal, recency, exploration factor and, when the two-tower model is enabled, the candidate's position in its list.
 - **Item-item collaborative filtering** using an inverse-user-frequency weighted co-occurrence matrix, rebuilt on a schedule.
+- **Two-tower retrieval model** (PyTorch) trained with in-batch negatives on MovieLens 1M, serving top-k results from a FAISS index behind a FastAPI service, and plugged into the retrieval stage as an opt-in candidate generator ([`ml/`](ml/))
+- **Offline model comparison** of popularity, item-item CF, BPR matrix factorization and the two-tower model on a time-based split with Recall@10 and NDCG@10, reported separately for users with few ratings ([results](ml/results/offline_eval.md))
 - **CQRS-style precomputed read models**: user preference profiles, collaborative signals, and recommendation snapshots are built in the background so reads never recompute from raw data.
-- **Offline evaluation** with NDCG@K on a leakage-free train/test split (the collaborative matrix is trained on train-only ratings).
+- **Offline evaluation** of the Spring pipeline with NDCG@K on a leakage-free train/test split (the collaborative matrix is trained on train-only ratings).
 - **Event-driven architecture** via RabbitMQ with dead-letter queue and idempotent consumers; a scheduled projector processes events from the durable event log.
 - **Circuit breaker resilience** (Resilience4j) around Redis, with automatic fallback to the database when the cache is unavailable.
 - **JWT authentication** with refresh token rotation and BCrypt-hashed token storage.
@@ -38,6 +40,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system design, including req
 - Resilience4j (circuit breakers, retry)
 - JJWT (JWT authentication)
 - Bucket4j (rate limiting)
+- Python 3.12, PyTorch, FAISS, FastAPI (ML models and retrieval service in `ml/`)
 - Vanilla JavaScript, HTML, CSS (frontend)
 - Maven / Docker / Docker Compose
 
@@ -47,6 +50,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system design, including req
 - Static frontend assets: [`src/main/resources/static`](src/main/resources/static)
 - Seed catalog: [`src/main/resources/data/movie_catalog.csv`](src/main/resources/data/movie_catalog.csv)
 - Architecture document: [`ARCHITECTURE.md`](ARCHITECTURE.md)
+- ML models, offline evaluation and the two-tower retrieval service: [`ml/`](ml/)
 - Docker Compose: [`docker-compose.yml`](docker-compose.yml)
 
 ## Local Development
@@ -90,6 +94,7 @@ Notes:
 
 - `APP_MESSAGING_RABBITMQ_ENABLED=false` disables RabbitMQ and uses scheduled polling (backward-compatible).
 - `APP_CACHE_REDIS_ENABLED=false` disables Redis caching; the app serves directly from MongoDB.
+- `APP_TWO_TOWER_ENABLED=true` adds the two-tower model as a retrieval source. It calls the service in [`ml/`](ml/README.md#serving) at `APP_TWO_TOWER_BASE_URL` (default `http://localhost:8000`) with a `APP_TWO_TOWER_TIMEOUT_MS` timeout (default 300); if the service is down, the other generators keep serving.
 - The bundled movie catalog seeds on startup when the target database is empty.
 
 ## API Surface
@@ -133,6 +138,9 @@ Notes:
 
 ```bash
 ./mvnw test
+
+# ML module (synthetic data, no download needed)
+cd ml && python -m pytest
 ```
 
 ## Security Notes

@@ -40,3 +40,10 @@ build/
 
 .DS_Store
 src/main/resources/application.properties.DS_Store
+
+### ML (ml/) ###
+ml/.venv/
+ml/data/
+ml/artifacts/
+__pycache__/
+.pytest_cache/
