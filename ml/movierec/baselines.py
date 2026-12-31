@@ -93,16 +93,19 @@ class BPR:
     name = "BPR-MF"
 
     def __init__(self, dim: int = 64, lr: float = 1e-3, reg: float = 1e-4, batch_size: int = 4096,
-                 seed: int = 0, device: str = "cpu"):
+                 fold_in_steps: int | None = None, seed: int = 0, device: str = "cpu"):
         self.dim, self.lr, self.reg = dim, lr, reg
         self.batch_size, self.seed, self.device = batch_size, seed, device
+        # When set, recommend() ignores the trained user table and fits each user's vector from the
+        # history it is given (fold-in), as serving must for users who weren't in the training data.
+        self.fold_in_steps = fold_in_steps
 
     def fit(self, data: MovieLens, fit: pd.DataFrame, epochs: int, on_epoch: EpochCallback | None = None) -> None:
         torch.manual_seed(self.seed)
         rng = np.random.default_rng(self.seed)
         self.popularity = _popularity(data, fit)
         self.allowed = self.popularity > 0
-        negatives_pool = np.flatnonzero(self.allowed)
+        self.negatives_pool = negatives_pool = np.flatnonzero(self.allowed)
 
         self.user_emb = torch.nn.Embedding(data.num_users, self.dim).to(self.device)
         self.item_emb = torch.nn.Embedding(data.num_items + 1, self.dim).to(self.device)
@@ -132,9 +135,45 @@ class BPR:
             if on_epoch is not None and not on_epoch(epoch):
                 break
 
+    def fold_in(self, histories: list[np.ndarray], steps: int) -> torch.Tensor:
+        """Vectors for users the model never trained on, fitted from their histories alone.
+
+        Every item vector and bias stays frozen and only the new users' vectors move, under the
+        same per-pair objective as fit: the BPR loss plus L2 on the user vector. Each Adam step
+        uses every (user, rated item) pair once with a fresh uniform negative, so the step count
+        plays the role fit's epoch count plays: it is the only regularisation beyond the weak L2.
+        """
+        rng = np.random.default_rng(self.seed)
+        generator = torch.Generator().manual_seed(self.seed)
+        vectors = (torch.randn(len(histories), self.dim, generator=generator) * 0.01).to(self.device)
+        sizes = [len(h) for h in histories]
+        if steps == 0 or sum(sizes) == 0:
+            return vectors
+        vectors.requires_grad_()
+        rows = torch.as_tensor(np.repeat(np.arange(len(histories)), sizes), device=self.device)
+        items = torch.as_tensor(np.concatenate(histories), device=self.device)
+        optimizer = torch.optim.Adam([vectors], lr=self.lr)
+        with torch.enable_grad():
+            q_pos = self.item_emb.weight[items].detach()
+            b_pos = self.item_bias.weight[items, 0].detach()
+            for _ in range(steps):
+                neg = torch.as_tensor(self.negatives_pool[rng.integers(len(self.negatives_pool), size=len(items))],
+                                      device=self.device)
+                pu = vectors[rows]
+                margin = ((pu * (q_pos - self.item_emb.weight[neg].detach())).sum(-1)
+                          + b_pos - self.item_bias.weight[neg, 0].detach())
+                loss = (-F.logsigmoid(margin) + self.reg * pu.pow(2).sum(-1)).mean()
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+        return vectors.detach()
+
     @torch.no_grad()
     def recommend(self, users: np.ndarray, histories: list[np.ndarray], k: int) -> np.ndarray:
-        user_vecs = self.user_emb.weight[torch.tensor(users, device=self.device)]
+        if self.fold_in_steps is None:
+            user_vecs = self.user_emb.weight[torch.tensor(users, device=self.device)]
+        else:
+            user_vecs = self.fold_in(histories, self.fold_in_steps)
         scores = (user_vecs @ self.item_emb.weight.T + self.item_bias.weight.T).cpu().numpy()
         scores = _fill_cold_rows(scores, histories, self.popularity)
         return top_k(scores, histories, self.allowed, k)
