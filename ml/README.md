@@ -13,6 +13,9 @@ one of its retrieval sources (`TwoTowerCandidateGenerator`, off by default).
 | [`movierec/retrieval.py`](movierec/retrieval.py) | FAISS index (exact or HNSW) with per-user exclusion of already-seen movies |
 | [`movierec/metrics.py`](movierec/metrics.py) | Recall@k, NDCG@k, per-history-bucket reporting |
 | [`movierec/evaluate.py`](movierec/evaluate.py) | Offline comparison: writes [`results/offline_eval.md`](results/offline_eval.md) |
+| [`movierec/recall_at_k.py`](movierec/recall_at_k.py) | Recall at the candidate-pool size (k = 10, 24, 50): [`results/recall_at_k.md`](results/recall_at_k.md) |
+| [`movierec/unseen_users.py`](movierec/unseen_users.py) | Users held out of training: BPR with fold-in vs the two-tower model: [`results/unseen_users.md`](results/unseen_users.md) |
+| [`movierec/learned_ranker.py`](movierec/learned_ranker.py) | A learned ranker over all four retrievers, with ablations: [`results/learned_ranker.md`](results/learned_ranker.md) |
 | [`movierec/export.py`](movierec/export.py) | Trains the serving model on all ratings and writes `artifacts/` |
 | [`movierec/serve.py`](movierec/serve.py) | FastAPI retrieval service |
 
@@ -115,6 +118,36 @@ once for the first version, and once for the adopted design reported above.
 - **Picked on validation**: item-item CF uses 50 neighbours; BPR-MF trains 4 epochs; the two-tower model
   trains 7 epochs. Validation also showed that removing the logQ correction cut the two-tower model's
   Recall@10 from 0.058 to 0.025.
+
+### Later experiments
+
+Each picks its settings on the validation window and reports on the test window, which has now been
+scored several times in total, so treat small differences with caution.
+
+- **Recall at the candidate-pool size** (`python -m movierec.recall_at_k`). The Spring app's generators
+  each return 24 candidates, so Recall@24 is the retrieval-stage number. Same models and seeds as above
+  (Recall@10 reproduces exactly). At 24, BPR-MF retrieves more than the two-tower model: 0.1106 vs
+  0.1055 (popularity 0.1031, item-item CF 0.0998).
+- **Users held out of training** (`python -m movierec.unseen_users`). Test users are split into two
+  groups and each model trains without one group. BPR-MF gets vectors for unseen users by **fold-in**
+  (`BPR(fold_in_steps=...)`: every item parameter frozen, only the new user's vector fitted with the same
+  loss; 400 steps picked on validation). Recall@10 on unseen users: BPR-MF with fold-in 0.0590, the
+  two-tower model 0.0545 (0.0528 without demographics); the two-tower model keeps an edge only for users
+  with 1-19 ratings (0.0686 vs 0.0626, 99 users). With 0 fold-in steps, BPR-MF's item bias alone reaches
+  0.0619 but the lowest NDCG of its rows (0.1790).
+- **A learned ranker over all four retrievers** (`python -m movierec.learned_ranker`). The top 50 from
+  each retriever are merged, and a ranker scores each candidate from 11 features (every retriever's score
+  and 1/rank, popularity, release year, genre match, history length), trained with a listwise softmax
+  loss on warm validation users. Recall@10: learned MLP 0.0703, learned linear 0.0658, untrained
+  reciprocal rank fusion 0.0600, best single model 0.0583. Removing the two-tower model (its candidates
+  and features) drops the MLP to 0.0598; removing BPR-MF to 0.0677. The two-tower model adds the most
+  liked movies the others miss (candidate-pool recall 0.294 with it, 0.243 without). The learned rankers
+  do not improve NDCG@10 (0.207 for the MLP vs 0.220 for BPR-MF): they were trained and early-stopped for
+  recall. Labels are future ratings, not logged impressions.
+- **Selecting settings on warm validation users only** (`python -m movierec.evaluate --select-on warm`,
+  [`results/offline_eval_warm.md`](results/offline_eval_warm.md)). Item-item CF and BPR-MF pick the same
+  settings; the two-tower model picks 6 epochs and scores 0.0552 ± 0.0030 on test, below the 7-epoch
+  result. The single-seed epoch choice on a noisy curve is the weak point, not the cold-user share.
 
 ## Two-tower model
 

@@ -46,6 +46,26 @@ def test_trained_models_rank_unseen_known_items_and_report_each_epoch(tiny_movie
     _check_recommendations(model.recommend(users, histories, K), histories, model.allowed)
 
 
+def test_bpr_fold_in_fits_users_it_never_trained_on(tiny_movielens):
+    ratings = tiny_movielens.ratings
+    held_out = np.arange(5)
+    model = BPR(dim=8, lr=1e-2, batch_size=64, fold_in_steps=200)
+    model.fit(tiny_movielens, ratings[~ratings.user.isin(held_out)], epochs=20)
+    histories = user_histories(ratings, held_out)
+    _check_recommendations(model.recommend(held_out, histories, K), histories, model.allowed)
+
+    def history_margin(vectors: torch.Tensor) -> float:
+        """Mean score of each user's rated movies minus their mean score over all rankable movies."""
+        scores = (vectors @ model.item_emb.weight.T + model.item_bias.weight.T).detach().numpy()
+        return float(np.mean([scores[row, items].mean() - scores[row, model.allowed].mean()
+                              for row, items in enumerate(histories)]))
+
+    # Only the new users' vectors move, and they move toward the movies those users rated.
+    items_before = model.item_emb.weight.detach().clone()
+    assert history_margin(model.fold_in(histories, steps=200)) > history_margin(model.fold_in(histories, steps=0))
+    assert torch.equal(model.item_emb.weight, items_before)
+
+
 def test_two_tower_round_trips_through_save_and_load(tiny_movielens, tmp_path):
     model = TwoTower(dim=8, history_len=4, inference_history_len=6, batch_size=64)
     model.fit(tiny_movielens, tiny_movielens.ratings, epochs=1)

@@ -3,12 +3,14 @@
 Protocol:
   1. Validation: fit on ratings before the 80th-percentile timestamp, evaluate on the window
      up to the 90th. This picks item-item CF's neighbour count and the epoch count for BPR
-     and the two-tower model, by Recall@k over all users.
+     and the two-tower model, by Recall@k over all users (or, with --select-on warm, over users
+     who have at least one rating before the cutoff: cold users get popularity in serving anyway,
+     and they are 55% of validation but only 2% of test).
   2. Test: refit every model on ratings before the 90th-percentile timestamp with those
      settings and evaluate once on the remaining window. Neural models are averaged over seeds.
 
-Usage: python -m movierec.evaluate [--k 10] [--max-epochs 20] [--seeds 3] [--device cpu]
-Writes results/offline_eval.json and results/offline_eval.md.
+Usage: python -m movierec.evaluate [--k 10] [--max-epochs 20] [--seeds 3] [--device cpu] [--select-on all|warm]
+Writes results/offline_eval.json and .md (results/offline_eval_warm.* with --select-on warm).
 """
 from __future__ import annotations
 
@@ -38,13 +40,25 @@ def _score(model, task: EvalTask, k: int) -> dict:
     return summarize(model.recommend(task.users, task.histories, k), task)
 
 
-def _select_epochs(make_model, data, split: TemporalSplit, task: EvalTask, k: int, max_epochs: int):
+def selection_recall(summary: dict, select_on: str) -> float:
+    """The validation number settings are chosen by: Recall over all users, or over warm users only.
+
+    Recall is a per-user mean, so the warm value is the user-weighted mean of the non-cold buckets.
+    """
+    if select_on == "all":
+        return summary["all"]["recall"]
+    warm = [summary[label] for label, low, _ in HISTORY_BUCKETS if low > 0 and label in summary]
+    return sum(g["recall"] * g["users"] for g in warm) / sum(g["users"] for g in warm)
+
+
+def _select_epochs(make_model, data, split: TemporalSplit, task: EvalTask, k: int, max_epochs: int,
+                   select_on: str = "all"):
     """Train on the validation fit window, scoring after every epoch; stop after PATIENCE bad epochs."""
     model = make_model()
     curve: list[float] = []
 
     def on_epoch(epoch: int) -> bool:
-        curve.append(_score(model, task, k)["all"]["recall"])
+        curve.append(selection_recall(_score(model, task, k), select_on))
         _log(f"  {model.name} epoch {epoch}: validation Recall@{k} = {curve[-1]:.4f}")
         return epoch - (int(np.argmax(curve)) + 1) < PATIENCE
 
@@ -98,6 +112,8 @@ def _markdown(results: dict, k: int) -> str:
             settings = ", ".join(f"{key}={value}" for key, value in entry["selected"].items())
             lines.append(f"- {name}: {settings}")
     lines.append("")
+    if "all users" not in results["protocol"]["selection_metric"]:
+        lines.append(f"Settings were chosen by {results['protocol']['selection_metric']}.")
     lines.append("± is the standard deviation over training seeds.")
     return "\n".join(lines) + "\n"
 
@@ -108,6 +124,8 @@ def main() -> None:
     parser.add_argument("--max-epochs", type=int, default=20)
     parser.add_argument("--seeds", type=int, default=3)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--select-on", choices=("all", "warm"), default="all",
+                        help="validation users that settings are chosen on (default: all)")
     args = parser.parse_args()
     k = args.k
 
@@ -124,7 +142,7 @@ def main() -> None:
             "relevance": f"rating >= {LIKED_RATING} in the evaluation window",
             "validation_cutoff": _iso(validation.fit.ts.max()),
             "test_cutoff": _iso(test.fit.ts.max()),
-            "selection_metric": f"validation Recall@{k} (all users)",
+            "selection_metric": f"validation Recall@{k} ({'all' if args.select_on == 'all' else 'warm'} users)",
             "seeds": args.seeds,
         },
         "models": {},
@@ -140,7 +158,7 @@ def main() -> None:
     knn_curve = {}
     for neighbors in KNN_GRID:
         knn.set_neighbors(neighbors)
-        knn_curve[neighbors] = _score(knn, val_task, k)["all"]["recall"]
+        knn_curve[neighbors] = selection_recall(_score(knn, val_task, k), args.select_on)
         _log(f"  item-item CF neighbors={neighbors}: validation Recall@{k} = {knn_curve[neighbors]:.4f}")
     best_neighbors = max(knn_curve, key=knn_curve.get)
     knn = ItemKNN(best_neighbors)
@@ -157,7 +175,8 @@ def main() -> None:
         lambda seed: TwoTower(seed=seed, device=args.device),
     )
     for make in neural:
-        epochs, curve = _select_epochs(lambda: make(0), data, validation, val_task, k, args.max_epochs)
+        epochs, curve = _select_epochs(lambda: make(0), data, validation, val_task, k, args.max_epochs,
+                                       args.select_on)
         runs = []
         for seed in range(args.seeds):
             model = make(seed)
@@ -172,9 +191,10 @@ def main() -> None:
         }
 
     RESULTS_DIR.mkdir(exist_ok=True)
-    (RESULTS_DIR / "offline_eval.json").write_text(json.dumps(results, indent=2) + "\n")
+    stem = "offline_eval" if args.select_on == "all" else "offline_eval_warm"
+    (RESULTS_DIR / f"{stem}.json").write_text(json.dumps(results, indent=2) + "\n")
     report = _markdown(results, k)
-    (RESULTS_DIR / "offline_eval.md").write_text(report)
+    (RESULTS_DIR / f"{stem}.md").write_text(report)
     print(report)
 
 
