@@ -38,3 +38,16 @@ def test_summarize_reports_each_history_bucket():
     assert report["cold (0)"]["recall"] == 1.0
     assert report["sparse (1-19)"]["recall"] == 0.0
     assert report["active (20+)"]["recall"] == 1.0
+
+
+def test_selection_recall_weights_warm_buckets_by_users():
+    from movierec.evaluate import selection_recall
+
+    summary = {
+        "all": {"recall": 0.05, "users": 100},
+        "cold (0)": {"recall": 0.10, "users": 50},
+        "sparse (1-19)": {"recall": 0.02, "users": 10},
+        "active (20+)": {"recall": 0.03, "users": 40},
+    }
+    assert selection_recall(summary, "all") == 0.05
+    assert abs(selection_recall(summary, "warm") - (0.02 * 10 + 0.03 * 40) / 50) < 1e-12
