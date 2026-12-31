@@ -12,6 +12,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system design, including req
 - **Item-item collaborative filtering** using an inverse-user-frequency weighted co-occurrence matrix, rebuilt on a schedule.
 - **Two-tower retrieval model** (PyTorch) trained with in-batch negatives on MovieLens 1M, serving top-k results from a FAISS index behind a FastAPI service, and plugged into the retrieval stage as an opt-in candidate generator ([`ml/`](ml/))
 - **Offline model comparison** of popularity, item-item CF, BPR matrix factorization and the two-tower model on a time-based split with Recall@10 and NDCG@10, reported separately for users with few ratings ([results](ml/results/offline_eval.md))
+- **Learned ranker** over all four retrievers (listwise loss on 11 features): +21% Recall@10 over the best single model offline (0.0703 vs 0.0583), with ablations showing what each retriever adds ([results](ml/results/learned_ranker.md))
 - **CQRS-style precomputed read models**: user preference profiles, collaborative signals, and recommendation snapshots are built in the background so reads never recompute from raw data.
 - **Offline evaluation** of the Spring pipeline with NDCG@K on a leakage-free train/test split (the collaborative matrix is trained on train-only ratings).
 - **Event-driven architecture** via RabbitMQ with dead-letter queue and idempotent consumers; a scheduled projector processes events from the durable event log.
